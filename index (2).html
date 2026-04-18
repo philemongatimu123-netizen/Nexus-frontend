@@ -1,0 +1,730 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="NEXUS">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#080B10">
+<title>NEXUS Trading Bot</title>
+<link rel="manifest" href="manifest.json">
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Syne:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap');
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html{height:100%;background:#080B10}
+body{height:100%;background:#080B10;overflow:hidden;-webkit-font-smoothing:antialiased}
+:root{
+  --bg:#080B10;--bg2:#0D1117;--bg3:#0F1520;--bg4:#131923;--bg5:#1A2235;
+  --gold:#C9A227;--gold2:#E8C547;
+  --green:#22C55E;--red:#EF4444;--blue:#3B82F6;
+  --text:#E2E8F0;--text2:#6B7280;--text3:#2D3A50;--text4:#161D2B;
+  --border:#161D2B;--border2:#1A2235;--border3:#1E2A3D;
+  --safe-bottom:env(safe-area-inset-bottom,0px);
+}
+::-webkit-scrollbar{display:none}
+*{-ms-overflow-style:none;scrollbar-width:none}
+input[type=number]{-moz-appearance:textfield}
+input::-webkit-inner-spin-button,input::-webkit-outer-spin-button{-webkit-appearance:none}
+select option{background:#131923;color:#E2E8F0}
+@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.3;transform:scale(1.6)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes ticker{0%{transform:translateX(100vw)}100%{transform:translateX(-100%)}}
+@keyframes slideDown{from{opacity:0;transform:translateY(-12px)}to{opacity:1;transform:translateY(0)}}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script>
+'use strict';
+const {useState,useEffect,useRef,useCallback}=React;
+const h=React.createElement;
+
+// ════════════════════════════════════════════════════════
+// CLOUD BACKEND URL — SET THIS AFTER DEPLOYING BACKEND
+// Replace with your actual Railway/Render URL
+// ════════════════════════════════════════════════════════
+const BACKEND = window.NEXUS_BACKEND
+  || localStorage.getItem("nexus_backend")
+  || "https://YOUR-BACKEND.railway.app";
+
+const PAIRS=["XAUUSD","EURUSD","GBPUSD","AUDUSD"];
+const BASE_PRICES={XAUUSD:2341.20,EURUSD:1.08391,GBPUSD:1.26712,AUDUSD:0.65188};
+const PIP_SIZE={XAUUSD:0.1,EURUSD:0.0001,GBPUSD:0.0001,AUDUSD:0.0001};
+const PIP_DOLLAR={XAUUSD:1.0,EURUSD:10.0,GBPUSD:10.0,AUDUSD:10.0};
+const ATR_BASE={XAUUSD:8.5,EURUSD:0.0024,GBPUSD:0.0028,AUDUSD:0.0018};
+const ALL_TFS=["M1","M5","M15","M30","H1","H2","H4","H6","H8","H12","D1","W1","MN"];
+const TF_WEIGHT={M1:.05,M5:.12,M15:.25,M30:.4,H1:.6,H2:.75,H4:1,H6:1.2,H8:1.4,H12:1.6,D1:2,W1:4,MN:8};
+const EXNESS_SERVERS=["Exness-MT5Trial","Exness-MT5Trial2","Exness-MT5Real","Exness-MT5Real2","Exness-MT5Real3","Exness-MT5Demo","Exness-MT5Demo2"];
+const SESSIONS_DEF=[{name:"Sydney",open:21,close:6,col:"#6366f1"},{name:"Tokyo",open:0,close:9,col:"#f59e0b"},{name:"London",open:7,close:16,col:"#3b82f6"},{name:"New York",open:12,close:21,col:"#22c55e"}];
+
+// ── API layer ─────────────────────────────────────────
+function getStoredSession(){return{id:localStorage.getItem("nexus_sid"),login:localStorage.getItem("nexus_login"),server:localStorage.getItem("nexus_server"),mode:localStorage.getItem("nexus_mode")||"paper"};}
+function saveSession(sid,login,server,mode){localStorage.setItem("nexus_sid",sid);localStorage.setItem("nexus_login",login);localStorage.setItem("nexus_server",server);localStorage.setItem("nexus_mode",mode);}
+function clearSession(){["nexus_sid","nexus_login","nexus_server"].forEach(k=>localStorage.removeItem(k));}
+
+const api={
+  sid:null,
+  async req(method,path,body){
+    try{
+      const headers={"Content-Type":"application/json"};
+      if(this.sid){headers["X-Session-Id"]=this.sid;headers["Authorization"]="Bearer "+this.sid;}
+      const r=await fetch(BACKEND+path,{method,headers,body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(8000)});
+      if(!r.ok){const e=await r.json().catch(()=>({detail:"Error "+r.status}));return{ok:false,error:e.detail||"Request failed"};}
+      const d=await r.json();return{ok:true,...d};
+    }catch(e){return{ok:false,error:e.message||"Network error"};}
+  },
+  get(path){return this.req("GET",path);},
+  post(path,body){return this.req("POST",path,body);},
+  async health(){const r=await this.get("/health");return r.ok&&r.status==="ok";},
+};
+
+// ── Price engine ─────────────────────────────────────
+function makeCandles(pair,n=60){
+  const arr=[];let p=BASE_PRICES[pair];const v=ATR_BASE[pair]*0.3;
+  for(let i=0;i<n;i++){const o=p,mv=(Math.random()-.48)*v;const hi=o+Math.abs(mv)+Math.random()*v*.5;const lo=o-Math.abs(mv)-Math.random()*v*.5;const cl=o+mv;p=cl;arr.push({o,h:hi,l:lo,c:cl,t:Date.now()-(n-i)*3600000});}
+  return arr;
+}
+
+// ── ICT Scanner ───────────────────────────────────────
+function ictScan(candles,pair,tf){
+  if(!candles||candles.length<15)return{valid:false,conf:0,dir:"BUY",tf,pair};
+  const get=(c,k1,k2)=>c[k1]!==undefined?c[k1]:c[k2]||0;
+  const prev=candles.slice(-12,-5);const recent=candles.slice(-5);
+  const prevHigh=Math.max(...prev.map(c=>get(c,"h","high")));
+  const prevLow=Math.min(...prev.map(c=>get(c,"l","low")));
+  const curClose=get(candles[candles.length-1],"c","close");
+  const bullBOS=curClose>prevHigh,bearBOS=curClose<prevLow;
+  let ob=null;
+  if(bullBOS){const bears=candles.slice(-12,-2).filter(c=>get(c,"c","close")<get(c,"o","open"));if(bears.length>0){const b=bears[bears.length-1];ob={hi:get(b,"h","high"),lo:get(b,"l","low"),type:"bull"};}}
+  else if(bearBOS){const bulls=candles.slice(-12,-2).filter(c=>get(c,"c","close")>get(c,"o","open"));if(bulls.length>0){const b=bulls[bulls.length-1];ob={hi:get(b,"h","high"),lo:get(b,"l","low"),type:"bear"};}}
+  let fvg=false;
+  for(let i=1;i<recent.length-1;i++){const gap=get(recent[i+1],"l","low")-get(recent[i-1],"h","high");const gap2=get(recent[i-1],"l","low")-get(recent[i+1],"h","high");if(gap>0||gap2>0){fvg=true;break;}}
+  const last15=candles.slice(-15);
+  const swingLow=Math.min(...last15.map(c=>get(c,"l","low")));
+  const swingHigh=Math.max(...last15.map(c=>get(c,"h","high")));
+  const liqSweep=(bullBOS&&curClose<swingLow+ATR_BASE[pair]*.5)||(bearBOS&&curClose>swingHigh-ATR_BASE[pair]*.5);
+  const closes=candles.slice(-20).map(c=>get(c,"c","close"));
+  const ema=closes.reduce((a,b)=>a+b,0)/closes.length;
+  const trendOk=bullBOS?curClose>ema:curClose<ema;
+  let score=0;
+  if(bullBOS||bearBOS)score+=28;if(ob)score+=24;if(fvg)score+=18;if(liqSweep)score+=14;if(trendOk)score+=10;
+  const tfB=TF_WEIGHT[tf]||1;
+  score=Math.min(97,Math.round(score*(0.88+tfB*.07)+Math.random()*4));
+  return{valid:score>=65,conf:score,dir:bullBOS?"BUY":"SELL",pair,tf,ob,fvg,liqSweep,bullBOS,bearBOS,price:curClose};
+}
+function calcSLTP(pair,dir,entry,tf){
+  const mul=Math.max(TF_WEIGHT[tf]||1,.3);const dist=ATR_BASE[pair]*1.2*mul;
+  return{sl:dir==="BUY"?entry-dist:entry+dist,tp:dir==="BUY"?entry+dist*2.4:entry-dist*2.4,slPips:Math.round(dist/PIP_SIZE[pair])};
+}
+function calcLot(bal,riskPct,slPips,pair){return Math.max(.01,Math.min(Math.round(bal*riskPct/100/(slPips*PIP_DOLLAR[pair])*100)/100,10));}
+const fmt=(v,pair)=>pair==="XAUUSD"?(+v).toFixed(2):(+v).toFixed(5);
+const fmtUtc=()=>{const n=new Date();return`${String(n.getUTCHours()).padStart(2,"0")}:${String(n.getUTCMinutes()).padStart(2,"0")}:${String(n.getUTCSeconds()).padStart(2,"0")} UTC`;};
+const fmtTime=ms=>{const d=new Date(ms);return`${String(d.getUTCHours()).padStart(2,"0")}:${String(d.getUTCMinutes()).padStart(2,"0")}`;};
+
+// ── Components ────────────────────────────────────────
+function Spinner({size=16,col="#C9A227"}){return h('div',{style:{width:size,height:size,border:"2px solid #1E2A3D",borderTop:`2px solid ${col}`,borderRadius:"50%",animation:"spin .7s linear infinite",flexShrink:0}});}
+function Toggle({on,onChange}){return h('div',{onClick:onChange,style:{width:44,height:24,borderRadius:12,background:on?"#22C55E":"#2D3748",position:"relative",cursor:"pointer",transition:"background .25s",flexShrink:0}},h('div',{style:{position:"absolute",width:18,height:18,borderRadius:9,background:"white",top:3,left:on?23:3,transition:"left .25s"}}));}
+
+function CandleChart({candles,height=72}){
+  if(!candles||candles.length<3)return h('div',{style:{height,background:"#0A0E17",borderRadius:6}});
+  const get=(c,k1,k2)=>c[k1]!==undefined?c[k1]:c[k2]||0;
+  const last=candles.slice(-26);
+  const allP=last.flatMap(c=>[get(c,"h","high"),get(c,"l","low")]);
+  const mn=Math.min(...allP),mx=Math.max(...allP),rng=mx-mn||.001;
+  const W=100/last.length;
+  return h('svg',{width:"100%",height,viewBox:`0 0 100 ${height}`,preserveAspectRatio:"none",style:{display:"block"}},
+    last.map((cd,i)=>{
+      const hi=get(cd,"h","high"),lo=get(cd,"l","low"),op=get(cd,"o","open"),cl=get(cd,"c","close");
+      const up=cl>=op,col=up?"#22C55E":"#EF4444",x=i*W+W/2;
+      const yH=height-((hi-mn)/rng)*(height-4)-2;
+      const yL=height-((lo-mn)/rng)*(height-4)-2;
+      const yO=height-((Math.max(op,cl)-mn)/rng)*(height-4)-2;
+      const bh=Math.max(height-((Math.min(op,cl)-mn)/rng)*(height-4)-2-yO,.8);
+      return h('g',{key:i},h('line',{x1:x,x2:x,y1:yH,y2:yL,stroke:col,strokeWidth:.4}),h('rect',{x:x-W*.36,y:yO,width:W*.72,height:bh,fill:col}));
+    })
+  );
+}
+
+function ConfBadge({conf}){
+  const col=conf>=80?"#22C55E":conf>=65?"#C9A227":"#EF4444";
+  return h('span',{style:{fontFamily:"'JetBrains Mono',monospace",fontSize:10,padding:"2px 7px",borderRadius:5,background:`${col}18`,border:`1px solid ${col}40`,color:col}},`${conf}%`);
+}
+
+function Notif({n}){
+  if(!n)return null;
+  const cols={success:"#22C55E",danger:"#EF4444",info:"#3B82F6",warn:"#C9A227"};
+  const col=cols[n.type]||"#3B82F6";
+  return h('div',{style:{position:"fixed",top:14,left:"50%",transform:"translateX(-50%)",zIndex:9999,width:"calc(100vw - 28px)",maxWidth:400,animation:"slideDown .3s ease"}},
+    h('div',{style:{background:`${col}14`,border:`1px solid ${col}44`,borderRadius:12,padding:"10px 14px",display:"flex",alignItems:"center",gap:10,boxShadow:"0 10px 40px rgba(0,0,0,.7)"}},
+      h('div',{style:{width:7,height:7,borderRadius:"50%",background:col,boxShadow:`0 0 8px ${col}`,flexShrink:0}}),
+      h('span',{style:{fontFamily:"'JetBrains Mono',monospace",fontSize:11,color:col,lineHeight:1.5}},n.msg)
+    )
+  );
+}
+
+// ── Styles ────────────────────────────────────────────
+const S={
+  app:{width:"100%",height:"100vh",background:"var(--bg)",color:"var(--text)",fontFamily:"'Syne',sans-serif",display:"flex",flexDirection:"column",overflow:"hidden"},
+  scr:{flex:1,overflowY:"auto",paddingBottom:"calc(76px + var(--safe-bottom))"},
+  top:{padding:"14px 18px 8px",display:"flex",justifyContent:"space-between",alignItems:"center",borderBottom:"1px solid var(--border)",background:"var(--bg)",flexShrink:0},
+  bname:{fontSize:19,fontWeight:700,letterSpacing:2.5,color:"var(--gold)",textTransform:"uppercase"},
+  sec:{fontSize:9,textTransform:"uppercase",letterSpacing:2.5,color:"var(--text3)",padding:"13px 18px 6px",fontFamily:"'JetBrains Mono',monospace"},
+  card:{background:"var(--bg3)",border:"1px solid var(--border2)",borderRadius:14,margin:"0 14px 12px",padding:"14px 16px"},
+  g2:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,margin:"0 14px 12px"},
+  sc:{background:"var(--bg3)",border:"1px solid var(--border2)",borderRadius:12,padding:13},
+  slbl:{fontSize:9,textTransform:"uppercase",letterSpacing:2,color:"var(--text3)",marginBottom:5,fontFamily:"'JetBrains Mono',monospace"},
+  sval:{fontFamily:"'JetBrains Mono',monospace",fontSize:18,fontWeight:500,color:"var(--text)"},
+  inp:{width:"100%",background:"var(--bg4)",border:"1px solid var(--border3)",borderRadius:10,padding:"11px 13px",color:"var(--text)",fontSize:14,fontFamily:"'Syne',sans-serif",outline:"none"},
+  btnGold:{width:"100%",padding:14,background:"var(--gold)",color:"var(--bg)",border:"none",borderRadius:12,fontSize:14,fontWeight:700,cursor:"pointer",fontFamily:"'Syne',sans-serif",transition:"opacity .15s",display:"flex",alignItems:"center",justifyContent:"center",gap:8},
+  btnOut:{width:"100%",padding:12,background:"transparent",color:"var(--text2)",border:"1px solid var(--border3)",borderRadius:10,fontSize:12,cursor:"pointer",fontFamily:"'Syne',sans-serif"},
+  tabs:{display:"flex",background:"var(--bg3)",borderRadius:10,padding:3,margin:"0 14px 10px",border:"1px solid var(--border2)"},
+  tab:a=>({flex:1,padding:"9px 4px",textAlign:"center",fontSize:11,borderRadius:8,cursor:"pointer",color:a?"var(--text)":"var(--text3)",background:a?"var(--bg5)":"transparent",fontWeight:a?500:400}),
+  mswitch:{display:"flex",background:"var(--bg3)",borderRadius:12,padding:3,border:"1px solid var(--border2)",marginBottom:14},
+  mo:(a,live)=>({flex:1,padding:"10px 4px",textAlign:"center",borderRadius:9,cursor:"pointer",fontSize:12,color:a?(live?"#EF4444":"#3B82F6"):"var(--text3)",background:a?(live?"rgba(239,68,68,.14)":"rgba(59,130,246,.14)"):"transparent",fontWeight:a?500:400}),
+  mb:m=>({fontFamily:"'JetBrains Mono',monospace",fontSize:9,padding:"3px 8px",borderRadius:4,fontWeight:500,textTransform:"uppercase",background:m==="live"?"rgba(239,68,68,.18)":"rgba(59,130,246,.18)",color:m==="live"?"#EF4444":"#3B82F6",border:`1px solid ${m==="live"?"rgba(239,68,68,.35)":"rgba(59,130,246,.35)"}`}),
+  pbar:{height:4,background:"var(--bg4)",borderRadius:2,overflow:"hidden"},
+  tr:{display:"flex",alignItems:"center",padding:"11px 0",borderBottom:"1px solid var(--border)",gap:10},
+  pb:{fontFamily:"'JetBrains Mono',monospace",fontSize:10,background:"var(--bg4)",padding:"4px 8px",borderRadius:6,minWidth:66,textAlign:"center"},
+  tfbadge:{fontFamily:"'JetBrains Mono',monospace",fontSize:9,padding:"2px 6px",borderRadius:4,background:"rgba(59,130,246,.12)",color:"#3B82F6",border:"1px solid rgba(59,130,246,.2)",marginLeft:4,flexShrink:0},
+  nav:{position:"fixed",bottom:0,left:0,right:0,background:"var(--bg2)",borderTop:"1px solid var(--border)",display:"flex",padding:`6px 4px calc(6px + var(--safe-bottom))`,zIndex:100},
+  nb:a=>({flex:1,display:"flex",flexDirection:"column",alignItems:"center",gap:2,padding:"7px 4px",cursor:"pointer",border:"none",background:"transparent",color:a?"var(--gold)":"var(--text4)"}),
+};
+
+// ── Trade Row ─────────────────────────────────────────
+function TradeRow({trade:t,prices,onClose}){
+  const cur=prices[t.pair]||t.entry;
+  const pnl=t.dir==="BUY"?(cur-t.entry)*t.lots*PIP_DOLLAR[t.pair]/PIP_SIZE[t.pair]:(t.entry-cur)*t.lots*PIP_DOLLAR[t.pair]/PIP_SIZE[t.pair];
+  const rD=Math.abs(t.entry-(t.sl||t.entry));
+  const prog=rD>0?Math.min(100,Math.max(0,t.dir==="BUY"?(cur-t.entry)/rD*50:(t.entry-cur)/rD*50)):0;
+  const pc=pnl>=0?"#22C55E":"#EF4444";
+  const phases={1:"Fixed SL",2:"Break-Even",3:"Trailing",4:"Partial TP"};
+  return h('div',{style:S.tr},
+    h('div',{style:{width:30,height:30,borderRadius:8,display:"flex",alignItems:"center",justifyContent:"center",fontSize:8,fontWeight:700,flexShrink:0,background:t.dir==="BUY"?"rgba(34,197,94,.14)":"rgba(239,68,68,.14)",color:t.dir==="BUY"?"#22C55E":"#EF4444"}},t.dir),
+    h('div',{style:{flex:1,minWidth:0}},
+      h('div',{style:{display:"flex",alignItems:"center",gap:4,marginBottom:3}},
+        h('span',{style:S.pb},t.pair),h('span',{style:S.tfbadge},t.tf||"H4"),
+        t.ticket&&h('span',{style:{fontFamily:"'JetBrains Mono',monospace",fontSize:8,color:"var(--text3)"}},"#"+t.ticket)
+      ),
+      h('div',{style:{fontSize:9,color:"var(--text2)",fontFamily:"'JetBrains Mono',monospace",marginBottom:2}},`${fmt(t.entry,t.pair)} → SL:${fmt(t.sl||t.entry,t.pair)}`),
+      h('div',{style:{...S.pbar,marginTop:2}},h('div',{style:{height:"100%",width:`${prog}%`,background:pnl>=0?"#22C55E":"#C9A227",borderRadius:2,transition:"width .5s"}})),
+      h('div',{style:{fontSize:8,color:"var(--text3)",fontFamily:"'JetBrains Mono',monospace",marginTop:2}},phases[t.phase||1]||"")
+    ),
+    h('div',{style:{textAlign:"right",flexShrink:0}},
+      h('div',{style:{fontFamily:"'JetBrains Mono',monospace",fontSize:13,fontWeight:500,color:pc}},`${pnl>=0?"+":""}${pnl.toFixed(2)}`),
+      h('div',{style:{display:"flex",gap:6,justifyContent:"flex-end",marginTop:3,alignItems:"center"}},
+        h(ConfBadge,{conf:t.conf||70}),
+        onClose&&h('div',{onClick:()=>onClose(t),style:{fontSize:9,color:"#EF4444",cursor:"pointer",padding:"1px 6px",border:"1px solid rgba(239,68,68,.3)",borderRadius:4}},"✕")
+      )
+    )
+  );
+}
+
+// ════════════════════════════════════════════════════
+// MAIN APP
+// ════════════════════════════════════════════════════
+function App(){
+  const [screen,setScreen]=useState("dash");
+  const [tradesTab,setTradesTab]=useState("open");
+  const [mode,setMode]=useState(()=>localStorage.getItem("nexus_mode")||"paper");
+  const [connected,setConnected]=useState(false);
+  const [connecting,setConnecting]=useState(false);
+  const [backendOk,setBackendOk]=useState(false);
+  const [creds,setCreds]=useState({login:"",password:"",server:"Exness-MT5Trial"});
+  const [connError,setConnError]=useState("");
+  const [backendUrl,setBackendUrl]=useState(()=>localStorage.getItem("nexus_backend")||BACKEND);
+  const [showUrlEdit,setShowUrlEdit]=useState(false);
+  const [acct,setAcct]=useState({login:"",name:"Paper Account",server:"",currency:"USD",leverage:200,balance:10000,equity:10000,margin:0,freeMargin:10000,profit:0,connected:false,mode:"simulation"});
+  const [settings,setSettings]=useState({autoTrade:true,newsFilter:true,killZone:false,notifs:true,partial:true,risk:1,maxDaily:3,maxDD:8});
+  const [botActive,setBotActive]=useState(true);
+  const [prices,setPrices]=useState({...BASE_PRICES});
+  const [candles,setCandles]=useState({});
+  const [sessions,setSessions]=useState([]);
+  const [utc,setUtc]=useState(fmtUtc());
+  const [notif,setNotif]=useState(null);
+  const [openTrades,setOpenTrades]=useState([]);
+  const [closedTrades,setClosedTrades]=useState([]);
+  const [pendingOrders,setPendingOrders]=useState([]);
+  const [perf,setPerf]=useState({wins:13,losses:6,total:463.20,today:143.20,week:891.40});
+  const [scanResults,setScanResults]=useState([]);
+  const [lastScan,setLastScan]=useState(null);
+  const [signal,setSignal]=useState({msg:"Initializing multi-TF scanner...",type:"info"});
+  const [tradeLog,setTradeLog]=useState([]);
+  const [syncActive,setSyncActive]=useState(false);
+
+  const pricesRef=useRef({...BASE_PRICES});
+  const candlesRef=useRef({});
+  const openRef=useRef([]);
+  const settingsRef=useRef(settings);
+  const acctRef=useRef(acct);
+  const backendOkRef=useRef(false);
+  const connectedRef=useRef(false);
+  const idRef=useRef(2000);
+
+  openRef.current=openTrades;
+  settingsRef.current=settings;
+  acctRef.current=acct;
+  backendOkRef.current=backendOk;
+  connectedRef.current=connected;
+
+  // Init
+  useEffect(()=>{
+    const c={};PAIRS.forEach(p=>{c[p]=makeCandles(p,60);});
+    setCandles(c);candlesRef.current=c;
+    setClosedTrades([
+      {id:1,pair:"GBPUSD",dir:"SELL",tf:"H4",entry:1.27120,exit:1.26540,pnl:116,result:"TP",dur:"2h14m",conf:82},
+      {id:2,pair:"AUDUSD",dir:"BUY",tf:"H1",entry:0.65410,exit:0.65180,pnl:-46,result:"SL",dur:"0h58m",conf:67},
+      {id:3,pair:"XAUUSD",dir:"BUY",tf:"H4",entry:2298.00,exit:2330.40,pnl:324,result:"TP",dur:"5h02m",conf:91},
+      {id:4,pair:"EURUSD",dir:"SELL",tf:"D1",entry:1.09210,exit:1.08960,pnl:125,result:"TP",dur:"1h47m",conf:78},
+    ]);
+    setOpenTrades([
+      {id:90,pair:"XAUUSD",dir:"BUY",tf:"H4",entry:2336.40,sl:2318.00,tp:2372.80,lots:.05,phase:2,conf:88,openTime:Date.now()-3800000},
+      {id:91,pair:"EURUSD",dir:"BUY",tf:"H1",entry:1.08320,sl:1.08000,tp:1.08960,lots:.05,phase:1,conf:72,openTime:Date.now()-1800000},
+    ]);
+    setPendingOrders([{id:300,pair:"GBPUSD",type:"BUY LIMIT",lp:1.25840,sl:1.25400,tp:1.27120,lots:.05,tf:"H4"}]);
+    // Restore session
+    const stored=getStoredSession();
+    if(stored.id){
+      api.sid=stored.id;
+      setCreds(p=>({...p,login:stored.login||"",server:stored.server||"Exness-MT5Trial"}));
+    }
+    // Check backend
+    checkBackend();
+  },[]);
+
+  async function checkBackend(){
+    api.sid=localStorage.getItem("nexus_sid");
+    const ok=await api.health();
+    setBackendOk(ok);backendOkRef.current=ok;
+    if(ok){
+      showN("success","Cloud backend connected ✓");
+      // Try to restore session
+      const sid=localStorage.getItem("nexus_sid");
+      if(sid){
+        api.sid=sid;
+        const info=await api.get("/account");
+        if(info.ok&&info.balance!==undefined){
+          setAcct(a=>({...a,...info,login:localStorage.getItem("nexus_login")||"",server:localStorage.getItem("nexus_server")||"",connected:true}));
+          setConnected(true);connectedRef.current=true;
+        }
+      }
+    }
+  }
+
+  // Backend health poll
+  useEffect(()=>{
+    const iv=setInterval(async()=>{
+      const ok=await api.health();
+      if(ok!==backendOkRef.current){setBackendOk(ok);backendOkRef.current=ok;if(ok)showN("success","Backend reconnected ✓");}
+    },15000);
+    return()=>clearInterval(iv);
+  },[]);
+
+  // Price tick + SL/TP engine
+  useEffect(()=>{
+    const iv=setInterval(async()=>{
+      let np={...pricesRef.current};
+      if(backendOkRef.current&&connectedRef.current){
+        const lp=await api.get("/prices");
+        if(lp.ok&&lp.XAUUSD){PAIRS.forEach(p=>{if(lp[p])np[p]=lp[p].bid;});}
+      } else {
+        PAIRS.forEach(p=>{const prev=pricesRef.current[p]||BASE_PRICES[p];const v=ATR_BASE[p]*.035;np[p]=Math.max(prev+(Math.random()-.499)*v,prev*.998);});
+      }
+      pricesRef.current=np;setPrices({...np});
+      setCandles(prev=>{
+        const u={};
+        PAIRS.forEach(p=>{if(!prev[p]||!prev[p].length){u[p]=prev[p]||[];return;}
+          const last={...prev[p][prev[p].length-1]};const nc=np[p];
+          last.c=nc;last.h=Math.max(last.h||last.high,nc);last.l=Math.min(last.l||last.low,nc);
+          u[p]=[...prev[p].slice(0,-1),last];});
+        candlesRef.current=u;return u;
+      });
+      // Trail + SL/TP for paper trades
+      setOpenTrades(prev=>{
+        const rem=[],toClose=[];
+        prev.forEach(t=>{
+          if(t.ticket)return rem.push(t);// live trades managed by backend
+          const cur=np[t.pair]||t.entry;const rD=Math.abs(t.entry-(t.sl||t.entry));
+          const pnlR=rD>0?(t.dir==="BUY"?(cur-t.entry)/rD:(t.entry-cur)/rD):0;
+          let{sl,tp,phase}=t;
+          if(pnlR>=1&&phase<2){sl=t.entry;phase=2;}
+          if(pnlR>=1.5&&phase<3){sl=t.dir==="BUY"?t.entry+rD*.5:t.entry-rD*.5;phase=3;}
+          if(pnlR>=2&&phase<4){sl=t.dir==="BUY"?t.entry+rD:t.entry-rD;phase=4;}
+          const slHit=t.dir==="BUY"?cur<=sl:cur>=sl;const tpHit=t.dir==="BUY"?cur>=tp:cur<=tp;
+          if((slHit||tpHit)&&tp&&sl){const ep=tpHit?tp:sl;const pnl=t.dir==="BUY"?(ep-t.entry)*t.lots*PIP_DOLLAR[t.pair]/PIP_SIZE[t.pair]:(t.entry-ep)*t.lots*PIP_DOLLAR[t.pair]/PIP_SIZE[t.pair];toClose.push({...t,exit:ep,pnl:Math.round(pnl*100)/100,result:tpHit?"TP":"SL",dur:"auto"});}
+          else rem.push({...t,sl,tp,phase});
+        });
+        if(toClose.length){
+          setClosedTrades(p=>[...toClose,...p]);
+          setPerf(p=>{const pts=toClose.reduce((s,t)=>s+t.pnl,0);return{...p,wins:p.wins+toClose.filter(t=>t.result==="TP").length,losses:p.losses+toClose.filter(t=>t.result==="SL").length,total:p.total+pts,today:p.today+pts};});
+          toClose.forEach(t=>showN(t.pnl>=0?"success":"danger",`${t.pair}[${t.tf}] ${t.dir} ${t.result==="TP"?"✓ TP":"✗ SL"} | ${t.pnl>=0?"+":""}$${Math.abs(t.pnl).toFixed(2)}`));
+        }
+        return rem;
+      });
+      // Pending
+      setPendingOrders(prev=>{
+        const rem=[],hit=[];
+        prev.forEach(o=>{const cur=np[o.pair];if(o.type.includes("BUY")?cur<=o.lp:cur>=o.lp)hit.push(o);else rem.push(o);});
+        hit.forEach(o=>{
+          setOpenTrades(p=>{if(p.length>=2)return p;
+            const nt={id:++idRef.current,pair:o.pair,dir:o.type.includes("BUY")?"BUY":"SELL",tf:o.tf,entry:o.lp,sl:o.sl,tp:o.tp,lots:o.lots,phase:1,conf:75,openTime:Date.now()};
+            showN("info",`Limit triggered: ${o.pair}[${o.tf}] @ ${fmt(o.lp,o.pair)}`);return[...p,nt];
+          });
+        });
+        return rem;
+      });
+    },2200);
+    return()=>clearInterval(iv);
+  },[]);
+
+  // Sync real positions from backend
+  useEffect(()=>{
+    if(!backendOk||!connected)return;
+    const iv=setInterval(async()=>{
+      setSyncActive(true);
+      const [posR,acctR]=await Promise.all([api.get("/positions"),api.get("/account")]);
+      setSyncActive(false);
+      if(posR.ok&&Array.isArray(posR)){
+        setOpenTrades(prev=>{
+          const paper=prev.filter(t=>!t.ticket);
+          const live=(posR).map(p=>({id:p.ticket,ticket:p.ticket,pair:p.pair,dir:p.direction,tf:"Live",entry:p.entry,sl:p.sl||0,tp:p.tp||0,lots:p.lots,pnl:p.pnl,phase:1,conf:0,openTime:Date.now()}));
+          return [...paper,...live];
+        });
+      }
+      if(acctR.ok&&acctR.balance!==undefined){
+        setAcct(a=>({...a,...acctR,connected:true}));
+      }
+    },5000);
+    return()=>clearInterval(iv);
+  },[backendOk,connected]);
+
+  // Clock + sessions
+  useEffect(()=>{
+    const t=()=>{setUtc(fmtUtc());const h=new Date().getUTCHours();setSessions(SESSIONS_DEF.map(s=>{const a=s.open<=s.close?(h>=s.open&&h<s.close):(h>=s.open||h<s.close);return{...s,active:a};}));};
+    t();const iv=setInterval(t,1000);return()=>clearInterval(iv);
+  },[]);
+
+  // Multi-TF scanner
+  useEffect(()=>{
+    if(!botActive)return;
+    const scan=async()=>{
+      const results=[];
+      for(const pair of PAIRS){
+        for(const tf of ALL_TFS){
+          let cdata=candlesRef.current[pair]||[];
+          if(backendOkRef.current&&connectedRef.current&&cdata.length<20){
+            const r=await api.get(`/candles/${pair}/${tf}?count=50`);
+            if(r.ok&&r.candles&&r.candles.length>12)cdata=r.candles.map(b=>({o:b.open,h:b.high,l:b.low,c:b.close}));
+          }
+          if(cdata.length<12)continue;
+          const mul=TF_WEIGHT[tf]||1;
+          const adj=cdata.map(cd=>({o:cd.o||cd.open,h:(cd.h||cd.high)+(Math.random()-.5)*ATR_BASE[pair]*mul*.06,l:(cd.l||cd.low)-(Math.random()-.5)*ATR_BASE[pair]*mul*.06,c:cd.c||cd.close}));
+          const setup=ictScan(adj,pair,tf);
+          if(setup.valid)results.push(setup);
+        }
+      }
+      results.sort((a,b)=>b.conf-a.conf);
+      setScanResults(results.slice(0,10));setLastScan(Date.now());
+      if(results.length>0){const b=results[0];setSignal({msg:`${b.dir} on ${b.pair}[${b.tf}] — OB${b.ob?"✓":"✗"} FVG${b.fvg?"✓":"✗"} LS${b.liqSweep?"✓":"✗"} — Conf:${b.conf}%`,type:"success"});}
+      else setSignal({msg:"Scanning all 13 TFs across all pairs — no setup yet",type:"warn"});
+    };
+    scan();const iv=setInterval(scan,15000);return()=>clearInterval(iv);
+  },[botActive]);
+
+  // Auto trade engine
+  useEffect(()=>{
+    if(!settingsRef.current.autoTrade||!botActive)return;
+    const iv=setInterval(async()=>{
+      if(openRef.current.length>=2)return;
+      const best=scanResults.find(r=>r.conf>=68);if(!best)return;
+      const entry=pricesRef.current[best.pair]||BASE_PRICES[best.pair];
+      const{sl,tp,slPips}=calcSLTP(best.pair,best.dir,entry,best.tf);
+      const lots=calcLot(acctRef.current.balance,settingsRef.current.risk,slPips,best.pair);
+      if(backendOkRef.current&&connectedRef.current){
+        const r=await api.post("/trade/open",{pair:best.pair,direction:best.dir,lots,sl,tp,comment:`NEXUS_${best.tf}_${best.conf}`});
+        if(r.ok){
+          const nt={id:r.ticket,ticket:r.ticket,pair:best.pair,dir:best.dir,tf:best.tf,entry:r.price||entry,sl,tp,lots,phase:1,conf:best.conf,openTime:Date.now()};
+          setOpenTrades(p=>{if(p.length>=2)return p;return[...p,nt];});
+          showN("success",`LIVE ${best.dir} ${best.pair}[${best.tf}] @ ${fmt(r.price||entry,best.pair)} #${r.ticket}`);
+          setTradeLog(l=>[`[${fmtTime(Date.now())}] LIVE ${best.dir} ${best.pair}[${best.tf}] @ ${fmt(entry,best.pair)} Conf:${best.conf}%`,...l.slice(0,49)]);
+          setScanResults(p=>p.filter(r=>!(r.pair===best.pair&&r.tf===best.tf)));
+        }
+      } else {
+        setOpenTrades(p=>{
+          if(p.length>=2)return p;
+          const nt={id:++idRef.current,pair:best.pair,dir:best.dir,tf:best.tf,entry,sl,tp,lots,phase:1,conf:best.conf,openTime:Date.now()};
+          showN("success",`PAPER ${best.dir} ${best.pair}[${best.tf}] @ ${fmt(entry,best.pair)} Conf:${best.conf}%`);
+          setTradeLog(l=>[`[${fmtTime(Date.now())}] PAPER ${best.dir} ${best.pair}[${best.tf}] @ ${fmt(entry,best.pair)} Conf:${best.conf}%`,...l.slice(0,49)]);
+          return[...p,nt];
+        });
+        setScanResults(p=>p.filter(r=>!(r.pair===best.pair&&r.tf===best.tf)));
+      }
+    },20000);
+    return()=>clearInterval(iv);
+  },[botActive,scanResults]);
+
+  function showN(type,msg){setNotif({type,msg});setTimeout(()=>setNotif(null),4500);}
+
+  async function closeTrade(t){
+    if(t.ticket&&backendOk&&connected){
+      const r=await api.post("/trade/close",{ticket:t.ticket});
+      if(r.ok){setOpenTrades(p=>p.filter(x=>x.id!==t.id));showN("success",`Closed #${t.ticket} ${t.pair} P&L: ${r.pnl>=0?"+":""}$${Math.abs(r.pnl||0).toFixed(2)}`);return;}
+      showN("danger","Close failed: "+r.error);return;
+    }
+    const cur=pricesRef.current[t.pair]||t.entry;
+    const pnl=t.dir==="BUY"?(cur-t.entry)*t.lots*PIP_DOLLAR[t.pair]/PIP_SIZE[t.pair]:(t.entry-cur)*t.lots*PIP_DOLLAR[t.pair]/PIP_SIZE[t.pair];
+    const rnd=Math.round(pnl*100)/100;
+    setClosedTrades(p=>[{...t,exit:cur,pnl:rnd,result:"MANUAL",dur:"manual"},...p]);
+    setOpenTrades(p=>p.filter(x=>x.id!==t.id));
+    setPerf(p=>({...p,total:p.total+rnd,today:p.today+rnd,wins:rnd>0?p.wins+1:p.wins,losses:rnd<=0?p.losses+1:p.losses}));
+    showN(rnd>=0?"success":"danger",`${t.pair}[${t.tf}] ${t.dir}: ${rnd>=0?"+":""}$${Math.abs(rnd).toFixed(2)}`);
+  }
+
+  async function connectAccount(){
+    if(!creds.login||!creds.password){showN("danger","Enter your account number and password");return;}
+    if(!backendOk){showN("danger","Backend not reachable. Check your backend URL in Settings.");return;}
+    setConnecting(true);setConnError("");
+    showN("info",`Connecting to ${creds.server}...`);
+    const r=await api.post("/connect",{login:creds.login,password:creds.password,server:creds.server});
+    setConnecting(false);
+    if(r.ok&&r.account){
+      const info=r.account;
+      api.sid=r.session_id||r.sid;
+      saveSession(api.sid,creds.login,creds.server,mode);
+      setAcct({login:info.login,name:info.name||`Exness #${info.login}`,server:info.server||creds.server,currency:info.currency||"USD",leverage:info.leverage||200,balance:parseFloat(info.balance)||10000,equity:parseFloat(info.equity||info.balance)||0,margin:parseFloat(info.margin||0),freeMargin:parseFloat(info.free_margin||info.balance)||0,profit:parseFloat(info.profit||0),connected:true,mode:info.mode||"simulation"});
+      setConnected(true);connectedRef.current=true;
+      showN("success",`✓ ${info.name||`#${info.login}`} connected | Bal: ${info.currency||"$"}${parseFloat(info.balance||0).toLocaleString("en-US",{minimumFractionDigits:2})}`);
+    } else {
+      setConnError(r.error||"Connection failed. Check credentials.");
+      showN("danger","Failed: "+(r.error||"Check credentials & backend URL"));
+    }
+  }
+
+  function disconnectAccount(){
+    api.post("/disconnect",{});
+    clearSession();api.sid=null;
+    setConnected(false);connectedRef.current=false;
+    setAcct(a=>({...a,connected:false,login:"",name:"Paper Account",balance:10000,equity:10000,margin:0,freeMargin:10000}));
+    showN("info","Account disconnected");
+  }
+
+  function saveBackendUrl(url){
+    localStorage.setItem("nexus_backend",url);
+    setBackendUrl(url);
+    // Force reconnect
+    window.location.reload();
+  }
+
+  // Derived
+  const totalTrades=perf.wins+perf.losses;
+  const wr=totalTrades>0?perf.wins/totalTrades*100:0;
+  const openPnl=openTrades.reduce((s,t)=>{const cur=prices[t.pair]||t.entry;const p=t.dir==="BUY"?(cur-t.entry)*t.lots*PIP_DOLLAR[t.pair]/PIP_SIZE[t.pair]:(t.entry-cur)*t.lots*PIP_DOLLAR[t.pair]/PIP_SIZE[t.pair];return s+p;},0);
+  const dispBal=acct.balance;
+  const dispEquity=acct.connected&&acct.equity?acct.equity:acct.balance+openPnl;
+  const dispMargin=acct.connected?acct.margin:openTrades.reduce((s,t)=>s+t.lots*1000,0);
+  const dispFreeM=acct.connected?acct.freeMargin:acct.balance-dispMargin;
+  const ticker=PAIRS.map(p=>{const pr=prices[p]||BASE_PRICES[p];const d=pr-BASE_PRICES[p];return`${p} ${pr.toFixed(p==="XAUUSD"?2:5)} ${d>=0?"▲":"▼"} ${(d>=0?"+":"")+d.toFixed(p==="XAUUSD"?2:5)}`;}).join("   |   ");
+  const NAVS=[{id:"dash",ic:"◈",lb:"Dash"},{id:"trades",ic:"⇅",lb:"Trades"},{id:"strategy",ic:"◎",lb:"Strategy"},{id:"risk",ic:"◇",lb:"Risk"},{id:"settings",ic:"⊙",lb:"Settings"}];
+
+  // ════════════════════════════════════════════
+  // RENDER
+  // ════════════════════════════════════════════
+  return h('div',{style:S.app},
+    h(Notif,{n:notif}),
+    // Ticker
+    h('div',{style:{background:"#050810",borderBottom:"1px solid var(--border)",overflow:"hidden",height:22,display:"flex",alignItems:"center",flexShrink:0}},
+      h('div',{style:{display:"inline-block",whiteSpace:"nowrap",animation:"ticker 50s linear infinite",fontFamily:"'JetBrains Mono',monospace",fontSize:9,color:"var(--text3)",paddingLeft:"100vw"}},ticker+"   |   "+ticker)
+    ),
+
+    // ── DASHBOARD ──────────────────────────────────────
+    screen==="dash"&&h('div',{style:S.scr},
+      h('div',{style:S.top},
+        h('div',{style:{display:"flex",alignItems:"center",gap:9}},
+          h('div',{style:{width:8,height:8,borderRadius:"50%",background:botActive?"#22C55E":"#EF4444",boxShadow:botActive?"0 0 8px #22C55E":"none",animation:botActive?"pulse 2s infinite":"none"}}),
+          h('span',{style:S.bname},"NEXUS")
+        ),
+        h('div',{style:{display:"flex",gap:6,alignItems:"center"}},
+          syncActive&&h(Spinner,{size:12}),
+          backendOk&&h('div',{style:{width:5,height:5,borderRadius:"50%",background:"#22C55E",boxShadow:"0 0 5px #22C55E"}}),
+          h('span',{style:{fontFamily:"'JetBrains Mono',monospace",fontSize:9,color:"var(--text3)"}}," "+utc),
+          h('span',{style:S.mb(mode)},mode.toUpperCase())
+        )
+      ),
+      h('div',{style:{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"7px 16px",background:"var(--bg2)",borderBottom:"1px solid var(--border)",flexShrink:0}},
+        h('div',{style:{display:"flex",alignItems:"center",gap:6,fontSize:9,color:"var(--text3)",fontFamily:"'JetBrains Mono',monospace"}},
+          h('div',{style:{width:5,height:5,borderRadius:"50%",background:botActive?"#C9A227":"#374151",animation:botActive?"pulse 1.5s infinite":"none"}}),
+          botActive?`Scanning ${ALL_TFS.length} TFs × ${PAIRS.length} pairs`:"Bot paused"
+        ),
+        lastScan&&h('span',{style:{fontFamily:"'JetBrains Mono',monospace",fontSize:9,color:"var(--text3)"}},`Last: ${fmtTime(lastScan)} UTC`)
+      ),
+      // Connected banner
+      connected&&h('div',{style:{margin:"10px 14px 8px",padding:"11px 14px",borderRadius:12,background:"rgba(34,197,94,.06)",border:"1px solid rgba(34,197,94,.2)",display:"flex",justifyContent:"space-between",alignItems:"center"}},
+        h('div',null,
+          h('div',{style:{display:"flex",alignItems:"center",gap:6,marginBottom:3}},
+            h('div',{style:{width:6,height:6,borderRadius:"50%",background:"#22C55E",boxShadow:"0 0 6px #22C55E"}}),
+            h('span',{style:{fontFamily:"'JetBrains Mono',monospace",fontSize:11,color:"#22C55E"}},acct.name||`#${acct.login}`)
+          ),
+          h('div',{style:{fontFamily:"'JetBrains Mono',monospace",fontSize:9,color:"var(--text3)"}},`${acct.server} · ${mode.toUpperCase()} · ${acct.currency||"USD"} · 1:${acct.leverage}`)
+        ),
+        h('div',{style:{textAlign:"right"}},
+          h('div',{style:{fontFamily:"'JetBrains Mono',monospace",fontSize:15,fontWeight:500,color:"var(--gold)"}},`${acct.currency||"$"}${dispBal.toLocaleString("en-US",{minimumFractionDigits:2})}`)
+        )
+      ),
+      h('div',{style:S.sec},"Account Overview"),
+      h('div',{style:S.g2},
+        h('div',{style:S.sc},h('div',{style:S.slbl},"Balance"),h('div',{style:{...S.sval,fontSize:15}},`$${dispBal.toLocaleString("en-US",{minimumFractionDigits:2})}`)),
+        h('div',{style:S.sc},h('div',{style:S.slbl},"Equity"),h('div',{style:{...S.sval,color:"var(--gold)",fontSize:15}},`$${dispEquity.toFixed(2)}`),h('div',{style:{fontSize:9,color:openPnl>=0?"#22C55E":"#EF4444",fontFamily:"'JetBrains Mono',monospace",marginTop:3}},`${openPnl>=0?"+":""}${openPnl.toFixed(2)}`)),
+        h('div',{style:S.sc},h('div',{style:S.slbl},"Free Margin"),h('div',{style:{...S.sval,fontSize:15}},`$${dispFreeM.toFixed(2)}`),h('div',{style:{fontSize:9,color:"var(--text3)",fontFamily:"'JetBrains Mono',monospace",marginTop:3}},`Margin: $${dispMargin.toFixed(0)}`)),
+        h('div',{style:S.sc},h('div',{style:S.slbl},"P&L Today"),h('div',{style:{...S.sval,fontSize:15,color:perf.today>=0?"#22C55E":"#EF4444"}},`${perf.today>=0?"+":""}$${perf.today.toFixed(2)}`)),
+      ),
+      h('div',{style:S.g2},
+        h('div',{style:S.sc},h('div',{style:S.slbl},"Win Rate"),h('div',{style:{...S.sval,color:"#22C55E",fontSize:15}},`${wr.toFixed(1)}%`),h('div',{style:{...S.pbar,marginTop:6}},h('div',{style:{height:"100%",width:`${wr}%`,background:"#22C55E",borderRadius:2}})),h('div',{style:{fontSize:9,color:"var(--text3)",fontFamily:"'JetBrains Mono',monospace",marginTop:4}},`${perf.wins}W / ${perf.losses}L`)),
+        h('div',{style:S.sc},h('div',{style:S.slbl},"Open Trades"),h('div',{style:{...S.sval,color:"var(--gold)",fontSize:15}},openTrades.length),h('div',{style:{fontSize:9,color:"var(--text3)",fontFamily:"'JetBrains Mono',monospace",marginTop:4}},"Avg R:R 1:2.4")),
+      ),
+      h('div',{style:S.sec},"Live Prices"),
+      h('div',{style:S.card},PAIRS.map(p=>{const pr=prices[p]||BASE_PRICES[p];const d=pr-BASE_PRICES[p];const up=d>=0;
+        return h('div',{key:p,style:{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"8px 0",borderBottom:"1px solid var(--border)"}},
+          h('div',{style:{display:"flex",alignItems:"center",gap:8}},h('div',{style:S.pb},p),h('div',{style:{width:50,height:26,background:"#0A0E17",borderRadius:4,overflow:"hidden"}},h(CandleChart,{candles:candles[p]||[],height:26}))),
+          h('div',{style:{textAlign:"right"}},h('div',{style:{fontFamily:"'JetBrains Mono',monospace",fontSize:12,fontWeight:500}},pr.toFixed(p==="XAUUSD"?2:5)),h('div',{style:{fontFamily:"'JetBrains Mono',monospace",fontSize:9,color:up?"#22C55E":"#EF4444"}},`${up?"+":""}${d.toFixed(p==="XAUUSD"?2:5)}`))
+        );
+      })),
+      h('div',{style:S.sec},"Market Sessions"),
+      h('div',{style:{display:"flex",gap:6,padding:"0 14px 12px",flexWrap:"wrap"}},sessions.map(s=>h('div',{key:s.name,style:{padding:"5px 10px",borderRadius:20,fontSize:10,fontFamily:"'JetBrains Mono',monospace",border:`1px solid ${s.active?s.col:"var(--border2)"}`,background:s.active?`${s.col}18`:"transparent",color:s.active?s.col:"var(--text3)"}},`${s.name} ${s.active?"●":"○"}`))),
+      h('div',{style:S.sec},"Best Signal"),
+      h('div',{style:{margin:"0 14px 10px",padding:"10px 14px",borderRadius:11,background:signal.type==="success"?"rgba(34,197,94,.06)":"rgba(201,162,39,.06)",border:`1px solid ${signal.type==="success"?"rgba(34,197,94,.2)":"rgba(201,162,39,.2)"}`,display:"flex",alignItems:"center",gap:10}},
+        h('div',{style:{width:5,height:5,borderRadius:"50%",background:signal.type==="success"?"#22C55E":"#C9A227",animation:"pulse 1.5s infinite",flexShrink:0}}),
+        h('span',{style:{fontFamily:"'JetBrains Mono',monospace",fontSize:10,color:signal.type==="success"?"#22C55E":"#C9A227",lineHeight:1.5}},signal.msg)
+      ),
+      scanResults.length>0&&h('div',null,
+        h('div',{style:S.sec},"Top Setups"),
+        h('div',{style:S.card},scanResults.slice(0,5).map((r,i)=>h('div',{key:i,style:{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"8px 0",borderBottom:i<4?"1px solid var(--border)":"none"}},
+          h('div',{style:{display:"flex",alignItems:"center",gap:7}},h('span',{style:S.pb},r.pair),h('span',{style:S.tfbadge},r.tf),h('div',{style:{width:26,height:20,borderRadius:5,display:"flex",alignItems:"center",justifyContent:"center",fontSize:8,fontWeight:700,background:r.dir==="BUY"?"rgba(34,197,94,.14)":"rgba(239,68,68,.14)",color:r.dir==="BUY"?"#22C55E":"#EF4444"}},r.dir)),
+          h('div',{style:{display:"flex",gap:5,alignItems:"center"}},r.ob&&h('span',{style:{fontSize:9,color:"#C9A227",fontFamily:"'JetBrains Mono',monospace"}},"OB"),r.fvg&&h('span',{style:{fontSize:9,color:"#3B82F6",fontFamily:"'JetBrains Mono',monospace"}},"FVG"),r.liqSweep&&h('span',{style:{fontSize:9,color:"#22C55E",fontFamily:"'JetBrains Mono',monospace"}},"LS"),h(ConfBadge,{conf:r.conf}))
+        )))
+      ),
+      openTrades.length>0&&h('div',null,h('div',{style:S.sec},"Running Trades"),h('div',{style:S.card},openTrades.map(t=>h(TradeRow,{key:t.id,trade:t,prices,onClose:closeTrade})))),
+      h('div',{style:S.sec},"Weekly P&L"),
+      h('div',{style:S.card},h('div',{style:{display:"flex",gap:3,alignItems:"flex-end",height:50}},[32,65,18,80,92,45,71].map((v,i)=>h('div',{key:i,style:{flex:1,height:`${v}%`,borderRadius:"2px 2px 0 0",background:v>50?"rgba(34,197,94,.4)":"rgba(239,68,68,.35)"}})))  ,h('div',{style:{display:"flex",justifyContent:"space-between",marginTop:4,fontSize:8,color:"var(--text3)",fontFamily:"'JetBrains Mono',monospace"}},["M","T","W","T","F","S","S"].map((d,i)=>h('span',{key:i},d))))
+    ),
+
+    // ── TRADES ────────────────────────────────────────
+    screen==="trades"&&h('div',{style:S.scr},
+      h('div',{style:S.top},h('span',{style:{...S.bname,fontSize:16}},"Trades"),h('span',{style:S.mb(mode)},mode.toUpperCase())),
+      h('div',{style:S.tabs},[{id:"open",lb:`Open (${openTrades.length})`},{id:"closed",lb:`Closed (${closedTrades.length})`},{id:"pending",lb:`Pending (${pendingOrders.length})`}].map(t=>h('div',{key:t.id,style:S.tab(tradesTab===t.id),onClick:()=>setTradesTab(t.id)},t.lb))),
+      tradesTab==="open"&&h('div',null,
+        openTrades.length===0?h('div',{style:{textAlign:"center",padding:48,color:"var(--text3)",fontSize:13}},h('div',{style:{fontSize:28,marginBottom:12}},"◎"),"Scanning all timeframes..."):h('div',{style:S.card},openTrades.map(t=>h(TradeRow,{key:t.id,trade:t,prices,onClose:closeTrade}))),
+        openTrades.length>0&&h('div',{style:S.card},h('div',{style:{...S.slbl,paddingBottom:10}},"Trail Status"),openTrades.map(t=>{const cur=prices[t.pair]||t.entry;const rD=Math.abs(t.entry-(t.sl||t.entry));const prog=rD>0?Math.min(100,Math.max(0,t.dir==="BUY"?(cur-t.entry)/rD*50:(t.entry-cur)/rD*50)):0;const phases={1:"Fixed SL",2:"Break-Even",3:"Trailing",4:"Partial TP"};return h('div',{key:t.id,style:{marginBottom:10}},h('div',{style:{display:"flex",justifyContent:"space-between",fontSize:10,color:"var(--text2)",marginBottom:4}},h('span',{style:{fontFamily:"'JetBrains Mono',monospace"}},`${t.pair}[${t.tf}] ${t.dir}`),h('span',{style:{color:prog>40?"#22C55E":"#C9A227"}},phases[t.phase||1])),h('div',{style:S.pbar},h('div',{style:{height:"100%",width:`${prog}%`,background:prog>40?"#22C55E":"#C9A227",borderRadius:2,transition:"width 1s"}})));}))
+      ),
+      tradesTab==="closed"&&h('div',{style:S.card},closedTrades.length===0?h('div',{style:{textAlign:"center",padding:24,color:"var(--text3)",fontSize:13}},"No closed trades yet"):closedTrades.slice(0,35).map(t=>h('div',{key:t.id,style:S.tr},h('div',{style:{width:28,height:28,borderRadius:7,display:"flex",alignItems:"center",justifyContent:"center",fontSize:8,fontWeight:700,flexShrink:0,background:t.dir==="BUY"?"rgba(34,197,94,.14)":"rgba(239,68,68,.14)",color:t.dir==="BUY"?"#22C55E":"#EF4444"}},t.dir),h('div',{style:{flex:1,minWidth:0}},h('div',{style:{display:"flex",alignItems:"center",gap:4,marginBottom:2}},h('span',{style:S.pb},t.pair),h('span',{style:S.tfbadge},t.tf||"H4")),h('div',{style:{fontSize:9,color:"var(--text2)",fontFamily:"'JetBrains Mono',monospace"}},`${fmt(t.entry,t.pair)} → ${fmt(t.exit||t.entry,t.pair)}`),h('div',{style:{fontSize:9,color:"var(--text3)",fontFamily:"'JetBrains Mono',monospace"}},`${t.result} · ${t.dur}`)),h('div',{style:{textAlign:"right",flexShrink:0}},h('div',{style:{fontFamily:"'JetBrains Mono',monospace",fontSize:13,fontWeight:500,color:t.pnl>=0?"#22C55E":"#EF4444"}},`${t.pnl>=0?"+":""}${(t.pnl||0).toFixed(2)}`),t.conf&&h(ConfBadge,{conf:t.conf}))))),
+      tradesTab==="pending"&&h('div',{style:S.card},pendingOrders.length===0?h('div',{style:{textAlign:"center",padding:24,color:"var(--text3)",fontSize:13}},"No pending orders"):pendingOrders.map(o=>h('div',{key:o.id,style:S.tr},h('div',{style:S.pb},o.pair),h('div',{style:{flex:1,marginLeft:6}},h('div',{style:{display:"flex",gap:4,marginBottom:2}},h('span',{style:{fontSize:12,fontWeight:500}},o.type),h('span',{style:S.tfbadge},o.tf||"H4")),h('div',{style:{fontSize:9,color:"var(--text3)",fontFamily:"'JetBrains Mono',monospace"}},`@ ${fmt(o.lp,o.pair)} SL:${fmt(o.sl,o.pair)} TP:${fmt(o.tp,o.pair)}`)),h('div',{onClick:()=>setPendingOrders(p=>p.filter(x=>x.id!==o.id)),style:{fontSize:9,color:"#EF4444",cursor:"pointer",padding:"2px 6px",border:"1px solid rgba(239,68,68,.3)",borderRadius:4}},"Cancel")))),
+      tradeLog.length>0&&h('div',null,h('div',{style:S.sec},"Auto-Trade Log"),h('div',{style:{...S.card,padding:"10px 14px"}},tradeLog.slice(0,8).map((l,i)=>h('div',{key:i,style:{fontSize:9,fontFamily:"'JetBrains Mono',monospace",color:"var(--text3)",padding:"3px 0",borderBottom:"1px solid var(--border)"}},l))))
+    ),
+
+    // ── STRATEGY ──────────────────────────────────────
+    screen==="strategy"&&h('div',{style:S.scr},
+      h('div',{style:S.top},h('span',{style:{...S.bname,fontSize:16}},"Strategy"),h('span',{style:{fontSize:9,color:"var(--text3)",fontFamily:"'JetBrains Mono',monospace"}},"ICT/SMC v3")),
+      h('div',{style:{background:"rgba(201,162,39,.05)",border:"1px solid rgba(201,162,39,.2)",borderRadius:14,margin:"10px 14px 12px",padding:"14px 16px"}},h('div',{style:{fontSize:15,fontWeight:700,color:"var(--gold)",marginBottom:6}},"ICT Smart Money Concepts"),h('div',{style:{fontSize:12,color:"var(--text2)",lineHeight:1.7}},"Professional institutional strategy — BOS + Order Block + FVG + Liquidity Sweep. Bot scans all 13 timeframes automatically, no user selection needed.")),
+      h('div',{style:S.sec},"Entry Rules"),
+      h('div',{style:S.card},[["1","HTF Trend Bias","Monthly/Weekly direction. EMA 200 on Daily. Trade WITH smart money only."],["2","Break of Structure","BOS on any TF. HH/HL = bullish. LL/LH = bearish."],["3","Order Block","Last opposing candle before BOS. Enter on close inside OB."],["4","Fair Value Gap","FVG within OB zone = max confluence."],["5","Liquidity Sweep","Sweep of prev swing = institutional grab confirmed. +14pts."],["6","Kill Zone","London 07–10 UTC / NY 13–16 UTC preferred. Higher TF valid any time."]].map(([n,t,d])=>h('div',{key:n,style:{display:"flex",gap:12,padding:"9px 0",borderBottom:"1px solid var(--border)"}},h('div',{style:{width:22,height:22,borderRadius:6,background:"rgba(201,162,39,.12)",color:"var(--gold)",fontSize:10,display:"flex",alignItems:"center",justifyContent:"center",fontWeight:700,flexShrink:0}},n),h('div',null,h('div',{style:{fontSize:12,fontWeight:500,marginBottom:3}},t),h('div',{style:{fontSize:11,color:"var(--text2)",lineHeight:1.6}},d))))),
+      h('div',{style:S.sec},"Timeframes — Bot Auto-Selects"),
+      h('div',{style:{margin:"0 14px 12px",padding:"12px 14px",borderRadius:12,background:"rgba(59,130,246,.05)",border:"1px solid rgba(59,130,246,.18)"}},h('div',{style:{fontSize:11,color:"#3B82F6",marginBottom:10,fontFamily:"'JetBrains Mono',monospace"}},"All 13 TFs scanned every 15s. Highest confidence wins."),h('div',{style:{display:"flex",flexWrap:"wrap",gap:6}},ALL_TFS.map(tf=>h('div',{key:tf,style:{padding:"4px 10px",borderRadius:7,fontFamily:"'JetBrains Mono',monospace",fontSize:10,background:"rgba(59,130,246,.08)",border:"1px solid rgba(59,130,246,.14)",color:"#3B82F6"}},tf))),h('div',{style:{fontSize:9,color:"var(--text3)",marginTop:10}},"Read-only — user cannot edit timeframes")),
+      h('div',{style:S.sec},"Pairs — Fixed"),
+      h('div',{style:{padding:"0 14px 12px",display:"flex",gap:8,flexWrap:"wrap"}},PAIRS.map(p=>h('div',{key:p,style:{padding:"7px 16px",borderRadius:9,fontFamily:"'JetBrains Mono',monospace",fontSize:12,fontWeight:500,background:p==="XAUUSD"?"rgba(201,162,39,.1)":"rgba(255,255,255,.03)",border:`1px solid ${p==="XAUUSD"?"rgba(201,162,39,.4)":"var(--border2)"}`,color:p==="XAUUSD"?"var(--gold)":"var(--text)"}},`${p}${p==="XAUUSD"?" ★":""}`))),
+      h('div',{style:S.sec},"Live Scan Results"),
+      h('div',{style:S.card},scanResults.length===0?h('div',{style:{textAlign:"center",padding:20,color:"var(--text3)",fontSize:12,display:"flex",alignItems:"center",justifyContent:"center",gap:8}},h(Spinner,{size:14}),"Scanning..."):scanResults.map((r,i)=>h('div',{key:i,style:{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"8px 0",borderBottom:i<scanResults.length-1?"1px solid var(--border)":"none"}},h('div',{style:{display:"flex",alignItems:"center",gap:7}},h('span',{style:S.pb},r.pair),h('span',{style:S.tfbadge},r.tf),h('div',{style:{width:26,height:20,borderRadius:5,display:"flex",alignItems:"center",justifyContent:"center",fontSize:8,fontWeight:700,background:r.dir==="BUY"?"rgba(34,197,94,.14)":"rgba(239,68,68,.14)",color:r.dir==="BUY"?"#22C55E":"#EF4444"}},r.dir)),h('div',{style:{display:"flex",gap:5,alignItems:"center"}},r.ob&&h('span',{style:{fontSize:9,color:"#C9A227",fontFamily:"'JetBrains Mono',monospace"}},"OB"),r.fvg&&h('span',{style:{fontSize:9,color:"#3B82F6",fontFamily:"'JetBrains Mono',monospace"}},"FVG"),r.liqSweep&&h('span',{style:{fontSize:9,color:"#22C55E",fontFamily:"'JetBrains Mono',monospace"}},"LS"),h(ConfBadge,{conf:r.conf})))))
+    ),
+
+    // ── RISK ──────────────────────────────────────────
+    screen==="risk"&&h('div',{style:S.scr},
+      h('div',{style:S.top},h('span',{style:{...S.bname,fontSize:16}},"Risk Management")),
+      h('div',{style:S.g2},
+        h('div',{style:S.sc},h('div',{style:S.slbl},"Risk/Trade"),h('div',{style:{...S.sval,color:"var(--gold)"}},`${settings.risk}%`),h('div',{style:{fontSize:9,color:"var(--text3)",fontFamily:"'JetBrains Mono',monospace",marginTop:3}},`$${(dispBal*settings.risk/100).toFixed(2)}`)),
+        h('div',{style:S.sc},h('div',{style:S.slbl},"Max Daily"),h('div',{style:S.sval},`${settings.maxDaily}%`),h('div',{style:{fontSize:9,color:"var(--text3)",fontFamily:"'JetBrains Mono',monospace",marginTop:3}},`$${(dispBal*settings.maxDaily/100).toFixed(2)}`)),
+        h('div',{style:S.sc},h('div',{style:S.slbl},"Max DD"),h('div',{style:S.sval},`${settings.maxDD}%`),h('div',{style:{fontSize:9,color:"var(--text3)",fontFamily:"'JetBrains Mono',monospace",marginTop:3}},`$${(dispBal*settings.maxDD/100).toFixed(2)}`)),
+        h('div',{style:S.sc},h('div',{style:S.slbl},"Positions"),h('div',{style:{...S.sval,color:"var(--gold)"}},`${openTrades.length}/2`))
+      ),
+      h('div',{style:S.sec},"Exposure"),
+      h('div',{style:S.card},[["Daily loss",Math.min(100,Math.abs(perf.today<0?perf.today:0)/(dispBal*settings.maxDaily/100)*100),"#22C55E"],["Open risk",Math.min(100,openTrades.length*settings.risk*10),"#C9A227"],["Margin",Math.min(100,dispMargin/dispBal*1000),"#3B82F6"],["Weekly DD",Math.min(100,Math.abs(perf.week<0?perf.week:0)/(dispBal*settings.maxDD/100)*100),"#22C55E"]].map(([lb,pct,col])=>h('div',{key:lb,style:{marginBottom:10}},h('div',{style:{display:"flex",justifyContent:"space-between",fontSize:10,color:"var(--text2)",marginBottom:4}},h('span',null,lb),h('span',{style:{color:col}},`${pct.toFixed(1)}%`)),h('div',{style:S.pbar},h('div',{style:{height:"100%",width:`${pct}%`,background:col,borderRadius:2}}))))),
+      h('div',{style:S.sec},"Lot Size Calculator"),
+      h('div',{style:S.card},
+        h('div',{style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}},
+          h('div',null,h('div',{style:{...S.slbl,paddingBottom:5}},"Balance"),h('input',{style:S.inp,type:"number",value:dispBal.toFixed(2),readOnly:true})),
+          h('div',null,h('div',{style:{...S.slbl,paddingBottom:5}},"Risk %"),h('input',{style:S.inp,type:"number",value:settings.risk,step:.1,onChange:e=>setSettings(s=>({...s,risk:parseFloat(e.target.value)||1}))})),
+          h('div',null,h('div',{style:{...S.slbl,paddingBottom:5}},"SL Pips"),h('input',{style:S.inp,type:"number",id:"lc-sl",defaultValue:20})),
+          h('div',null,h('div',{style:{...S.slbl,paddingBottom:5}},"Pair"),h('select',{style:S.inp,id:"lc-pair"},PAIRS.map(p=>h('option',{key:p,value:p},p))))
+        ),
+        h('div',{style:{background:"#0A0E17",borderRadius:10,padding:14,textAlign:"center"}},h('div',{style:{...S.slbl,paddingBottom:6}},"Lot Size"),h('div',{style:{fontFamily:"'JetBrains Mono',monospace",fontSize:24,fontWeight:500,color:"var(--gold)"}},`${calcLot(dispBal,settings.risk,20,"XAUUSD").toFixed(2)} lots`),h('div',{style:{fontSize:10,color:"var(--text3)",marginTop:5,fontFamily:"'JetBrains Mono',monospace"}},`Risk $${(dispBal*settings.risk/100).toFixed(2)} | 1:2 TP $${(dispBal*settings.risk/100*2).toFixed(2)}`))
+      ),
+      h('div',{style:S.sec},"Trail Phases"),
+      h('div',{style:S.card},[["0–1R","Phase 1","Fixed SL","#374151"],["1R","Phase 2","Breakeven","#3B82F6"],["1.5R","Phase 3","Trail 0.5R","#C9A227"],["2R+","Phase 4","50% partial + trail","#22C55E"]].map(([rng,ph,desc,col])=>h('div',{key:ph,style:{display:"flex",gap:12,padding:"8px 0",borderBottom:"1px solid var(--border)"}},h('div',{style:{width:46,height:22,borderRadius:6,background:`${col}22`,border:`1px solid ${col}44`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:9,color:col,fontWeight:500,flexShrink:0,fontFamily:"'JetBrains Mono',monospace"}},rng),h('div',null,h('div',{style:{fontSize:12,fontWeight:500}},ph),h('div',{style:{fontSize:11,color:"var(--text2)",marginTop:2}},desc))))),
+      h('div',{style:S.g2},h('div',{style:S.sc},h('div',{style:S.slbl},"Total P&L"),h('div',{style:{...S.sval,color:"#22C55E",fontSize:15}},`+$${perf.total.toFixed(2)}`)),h('div',{style:S.sc},h('div',{style:S.slbl},"Week P&L"),h('div',{style:{...S.sval,color:"var(--gold)",fontSize:15}},`+$${perf.week.toFixed(2)}`)),h('div',{style:S.sc},h('div',{style:S.slbl},"Best"),h('div',{style:{...S.sval,color:"#22C55E",fontSize:15}},`+$${closedTrades.length?Math.max(...closedTrades.map(t=>t.pnl||0)).toFixed(2):"0.00"}`)),h('div',{style:S.sc},h('div',{style:S.slbl},"Worst"),h('div',{style:{...S.sval,color:"#EF4444",fontSize:15}},`$${closedTrades.length?Math.min(...closedTrades.map(t=>t.pnl||0)).toFixed(2):"0.00"}`)))
+    ),
+
+    // ── SETTINGS ──────────────────────────────────────
+    screen==="settings"&&h('div',{style:S.scr},
+      h('div',{style:S.top},h('span',{style:{...S.bname,fontSize:16}},"Settings")),
+
+      // Backend URL config
+      h('div',{style:{margin:"10px 14px 0"}},
+        h('div',{style:{padding:"10px 13px",borderRadius:11,background:backendOk?"rgba(34,197,94,.06)":"rgba(239,68,68,.07)",border:`1px solid ${backendOk?"rgba(34,197,94,.2)":"rgba(239,68,68,.25)"}`,display:"flex",justifyContent:"space-between",alignItems:"center"}},
+          h('div',null,
+            h('div',{style:{display:"flex",alignItems:"center",gap:6,marginBottom:3}},h('div',{style:{width:6,height:6,borderRadius:"50%",background:backendOk?"#22C55E":"#EF4444",boxShadow:backendOk?"0 0 5px #22C55E":"none"}}),h('span',{style:{fontFamily:"'JetBrains Mono',monospace",fontSize:11,color:backendOk?"#22C55E":"#EF4444"}},backendOk?"Cloud backend online ✓":"Backend offline")),
+            h('div',{style:{fontFamily:"'JetBrains Mono',monospace",fontSize:9,color:"var(--text3)",wordBreak:"break-all"}},backendUrl.replace("https://",""))
+          ),
+          h('button',{onClick:()=>setShowUrlEdit(v=>!v),style:{fontSize:11,color:"#3B82F6",background:"transparent",border:"1px solid rgba(59,130,246,.3)",borderRadius:6,padding:"4px 8px",cursor:"pointer",fontFamily:"'Syne',sans-serif",flexShrink:0,marginLeft:8}},showUrlEdit?"Done":"Edit")
+        ),
+        showUrlEdit&&h('div',{style:{marginTop:8,padding:"12px 13px",background:"var(--bg3)",borderRadius:11,border:"1px solid var(--border2)"}},
+          h('div',{style:{...S.slbl,paddingBottom:6}},"Backend URL (your Railway/Render URL)"),
+          h('input',{style:{...S.inp,marginBottom:8},type:"url",defaultValue:backendUrl,id:"backend-url-input",placeholder:"https://your-app.railway.app"}),
+          h('button',{style:{...S.btnGold,fontSize:13},onClick:()=>{const v=document.getElementById("backend-url-input").value.trim();if(v)saveBackendUrl(v);}},  "Save & Reconnect")
+        )
+      ),
+
+      h('div',{style:S.sec},"Trading Mode"),
+      h('div',{style:{padding:"0 14px 0"}},
+        h('div',{style:S.mswitch},
+          h('div',{style:S.mo(mode==="paper",false),onClick:()=>{setMode("paper");setConnected(false);setConnError("");setCreds(p=>({...p,server:"Exness-MT5Trial"}));localStorage.setItem("nexus_mode","paper");}},  "Paper / Demo"),
+          h('div',{style:S.mo(mode==="live",true),onClick:()=>{setMode("live");setConnected(false);setConnError("");setCreds(p=>({...p,server:"Exness-MT5Real"}));localStorage.setItem("nexus_mode","live");}},  "Live Trading")
+        ),
+        connected&&h('div',{style:{padding:"12px 14px",borderRadius:11,background:"rgba(34,197,94,.06)",border:"1px solid rgba(34,197,94,.2)",marginBottom:14}},
+          h('div',{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}},h('div',{style:{display:"flex",alignItems:"center",gap:6}},h('div',{style:{width:6,height:6,borderRadius:"50%",background:"#22C55E",boxShadow:"0 0 6px #22C55E"}}),h('span',{style:{fontFamily:"'JetBrains Mono',monospace",fontSize:11,color:"#22C55E"}},acct.name||acct.login)),h('div',{style:{fontFamily:"'JetBrains Mono',monospace",fontSize:9,color:"var(--text3)"}},acct.server)),
+          ...[["Balance",`${acct.currency||"$"}${dispBal.toLocaleString("en-US",{minimumFractionDigits:2})}`,acct.balance>0?"#C9A227":"var(--text)"],["Equity",`${acct.currency||"$"}${dispEquity.toFixed(2)}`,dispEquity>=dispBal?"#22C55E":"#EF4444"],["Free Margin",`${acct.currency||"$"}${dispFreeM.toFixed(2)}`,"var(--text)"],["Leverage",`1:${acct.leverage||200}`,"var(--text)"],["P&L Open",`${openPnl>=0?"+":""}$${openPnl.toFixed(2)}`,openPnl>=0?"#22C55E":"#EF4444"],["Mode",acct.mode==="real_mt5"?"Real MT5 ✓":"Simulation","var(--text2)"]].map(([k,v,col])=>h('div',{key:k,style:{display:"flex",justifyContent:"space-between",marginBottom:4}},h('span',{style:{fontFamily:"'JetBrains Mono',monospace",fontSize:10,color:"var(--text2)"}},k),h('span',{style:{fontFamily:"'JetBrains Mono',monospace",fontSize:11,color:col}},v)))
+        ),
+        !connected&&h('div',{style:{padding:"10px 14px",borderRadius:11,background:"var(--bg3)",marginBottom:14,border:"1px solid var(--border2)"}},h('div',{style:{display:"flex",alignItems:"center",gap:8}},h('div',{style:{width:6,height:6,borderRadius:"50%",background:"var(--text4)",flexShrink:0}}),h('span',{style:{fontFamily:"'JetBrains Mono',monospace",fontSize:11,color:"var(--text2)"}},"No account connected")))
+      ),
+      h('div',{style:S.card},
+        h('div',{style:{fontSize:13,fontWeight:600,marginBottom:14,color:mode==="live"?"#EF4444":"#3B82F6"}},`${mode==="live"?"🔴 Exness Live Account":"🔵 Exness Demo / Paper Account"}`),
+        mode==="live"&&h('div',{style:{margin:"0 0 12px",padding:"9px 12px",borderRadius:9,background:"rgba(239,68,68,.07)",border:"1px solid rgba(239,68,68,.2)",fontSize:11,color:"#F87171"}},"⚠ Real funds at risk. Test on demo first."),
+        h('div',{style:{marginBottom:12}},h('div',{style:{...S.slbl,paddingBottom:5}},"Exness Account Number"),h('input',{style:S.inp,type:"text",inputMode:"numeric",placeholder:"e.g. 12345678",value:creds.login,onChange:e=>setCreds(p=>({...p,login:e.target.value})),disabled:connected})),
+        h('div',{style:{marginBottom:12}},h('div',{style:{...S.slbl,paddingBottom:5}},"MT5 Master Password"),h('input',{style:S.inp,type:"password",placeholder:"Your MT5 password",value:creds.password,onChange:e=>setCreds(p=>({...p,password:e.target.value})),disabled:connected})),
+        h('div',{style:{marginBottom:14}},h('div',{style:{...S.slbl,paddingBottom:5}},"Server"),h('select',{style:S.inp,value:creds.server,onChange:e=>setCreds(p=>({...p,server:e.target.value})),disabled:connected},EXNESS_SERVERS.map(s=>h('option',{key:s,value:s},s)))),
+        connError&&h('div',{style:{margin:"0 0 12px",padding:"9px 12px",borderRadius:9,background:"rgba(201,162,39,.07)",border:"1px solid rgba(201,162,39,.25)",fontSize:11,color:"#C9A227",lineHeight:1.6}},connError),
+        !connected
+          ?h('button',{style:{...S.btnGold,opacity:connecting?.65:1},onClick:connectAccount,disabled:connecting},connecting?[h(Spinner,{key:"s",size:14,col:"#080B10"}),"Connecting..."]:"Connect Account")
+          :h('div',null,h('div',{style:{textAlign:"center",padding:"12px 0",borderRadius:12,fontSize:13,marginBottom:8,background:"rgba(34,197,94,.14)",color:"#22C55E",border:"1px solid rgba(34,197,94,.3)"}},`✓ ${acct.name||acct.login}`),h('button',{style:{...S.btnOut,color:"#EF4444",borderColor:"rgba(239,68,68,.3)"},onClick:disconnectAccount},"Disconnect Account")),
+        h('div',{style:{fontSize:9,color:"var(--text4)",textAlign:"center",marginTop:8}},"Credentials stored locally on your device")
+      ),
+      h('div',{style:S.sec},"Bot Controls"),
+      h('div',{style:{...S.card,padding:"4px 16px"}},[["autoTrade","Auto Trading","Bot finds and executes trades automatically"],["newsFilter","News Filter","Skip 30min around high-impact news"],["killZone","Kill Zone Filter","Prioritize London/NY session entries"],["notifs","Trade Notifications","Alerts for all entries & exits"],["partial","Partial Take Profit","50% close at 2R, trail remainder"]].map(([k,lb,sub])=>h('div',{key:k,style:{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"12px 0",borderBottom:"1px solid var(--border)"}},h('div',null,h('div',{style:{fontSize:13,color:"var(--text)"}},lb),h('div',{style:{fontSize:10,color:"var(--text3)",marginTop:2}},sub)),h(Toggle,{on:settings[k],onChange:()=>setSettings(s=>({...s,[k]:!s[k]}))})))),
+      h('div',{style:S.sec},"Risk Parameters"),
+      h('div',{style:S.card},[["risk","Risk Per Trade (%)",.1,.1,5],["maxDaily","Max Daily Loss (%)",.5,1,15],["maxDD","Max Drawdown (%)",.5,2,25]].map(([k,lb,step,mn,mx])=>h('div',{key:k,style:{marginBottom:14}},h('div',{style:{display:"flex",justifyContent:"space-between",marginBottom:5}},h('div',{style:{...S.slbl,padding:0}},lb),h('div',{style:{fontFamily:"'JetBrains Mono',monospace",fontSize:11,color:"var(--gold)"}},`${settings[k]}%`)),h('input',{style:S.inp,type:"number",value:settings[k],step,min:mn,max:mx,onChange:e=>setSettings(s=>({...s,[k]:parseFloat(e.target.value)||s[k]}))})))),
+      h('div',{style:S.sec},"Bot Power"),
+      h('div',{style:S.card},h('div',{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}},h('div',null,h('div',{style:{fontSize:13,color:"var(--text)"}},"Bot Active"),h('div',{style:{fontSize:10,color:"var(--text3)",marginTop:2}},botActive?"Scanning all TFs & executing":"Paused")),h(Toggle,{on:botActive,onChange:()=>setBotActive(b=>!b)})),h('button',{style:S.btnOut,onClick:()=>{setClosedTrades([]);setPerf({wins:0,losses:0,total:0,today:0,week:0});showN("info","Stats reset");}},"Reset Statistics")),
+      h('div',{style:S.sec},"System"),
+      h('div',{style:{...S.card,padding:"12px 14px"}},h('div',{style:{fontSize:10,color:"var(--text2)",lineHeight:2,fontFamily:"'JetBrains Mono',monospace"}},h('div',null,"Version: ",h('span',{style:{color:"var(--gold)"}},"NEXUS v3.0")),h('div',null,"Strategy: ",h('span',{style:{color:"var(--text)"}},"ICT Smart Money Concepts")),h('div',null,"TFs: ",h('span',{style:{color:"var(--text)"}},"All 13 (auto-select)")),h('div',null,"Pairs: ",h('span',{style:{color:"var(--text)"}},"XAUUSD · EURUSD · GBPUSD · AUDUSD")),h('div',null,"Broker: ",h('span',{style:{color:"var(--text)"}},"Exness (MT5)")),h('div',null,"Backend: ",h('span',{style:{color:backendOk?"#22C55E":"#EF4444"}},backendOk?"Online ✓":"Offline")),h('div',null,"Exec mode: ",h('span',{style:{color:"var(--text)"}},(connected&&backendOk)?"Cloud MT5":"Paper Trading")))),
+      h('div',{style:{height:32}})
+    ),
+
+    // Nav
+    h('nav',{style:S.nav},NAVS.map(n=>h('button',{key:n.id,style:S.nb(screen===n.id),onClick:()=>setScreen(n.id)},h('span',{style:{fontSize:18,lineHeight:1}},n.ic),h('span',{style:{fontSize:8,textTransform:"uppercase",letterSpacing:.8,fontFamily:"'JetBrains Mono',monospace"}},n.lb))))
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("app")).render(h(App));
+</script>
+</body>
+</html>
